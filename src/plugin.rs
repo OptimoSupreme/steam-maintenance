@@ -183,6 +183,11 @@ fn watch(cfg: &Config) -> Result<()> {
         }
         let status = Status::read();
         if status != last_status {
+            // A new run's first status would otherwise go out with the unit still marked idle.
+            if status.as_ref().map(|s| s.started_at) != last_status.as_ref().map(|s| s.started_at) {
+                active = unit_active(&cfg.unit);
+                unit_polled = Instant::now();
+            }
             emit(&Event::Status {
                 status: status.as_ref(),
                 unit_active: active,

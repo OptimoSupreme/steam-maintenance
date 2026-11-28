@@ -17,6 +17,7 @@ import {
   type Phase,
   type Status,
 } from './api';
+import { pauseDownloads } from './downloads';
 import { DFL, React } from './globals';
 import { applySnapshot, liveStatus, store, useStore } from './store';
 
@@ -154,6 +155,7 @@ export function Updater(props: UpdaterProps) {
     setStarting(true);
     try {
       await start(offer.available);
+      pauseDownloads();
     } catch (err) {
       setStarting(false);
       setError(`Couldn't start the update: ${errorText(err)}`);

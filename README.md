@@ -21,7 +21,8 @@ User-driven NixOS upgrades for Steam machines running Jovian gaming mode.
   the same way but never forced.
 - Update runs `nixos-rebuild boot` as root and shows one bar with the current
   step: preparing, downloading and building with a percentage, installing,
-  cleaning up. The build can be
+  cleaning up. Steam's own downloads are paused while it runs and switched
+  back on if it ends without a restart. The build can be
   cancelled until the bootloader step; cancelling snoozes the prompt for a
   day. On a machine with a battery, Update is disabled below `batteryGate`
   percent unless charging.
