@@ -8,8 +8,8 @@
 use crate::battery::{self, Battery};
 use crate::check::{self, Offer, OfferKind, Prompt};
 use crate::config::Config;
-use crate::state::{later_policy, State};
-use crate::status::{self, Phase, Status};
+use crate::state::State;
+use crate::status::{self, Status};
 use crate::util::{self, now, run_opt};
 use anyhow::{bail, Result};
 use serde::Serialize;
@@ -35,17 +35,8 @@ struct Snapshot {
     battery_gate: u8,
     restart_pending: bool,
     game_running: bool,
-    deferrals: u32,
     max_deferrals: u32,
     next_due: u64,
-}
-
-#[derive(Debug, Serialize)]
-struct LaterReply {
-    /// False when Later is no longer on offer this round.
-    accepted: bool,
-    /// The next round installs on its own.
-    warn: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -73,7 +64,10 @@ pub fn run(cfg: &Config, args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("state") => emit(&snapshot(cfg)),
         Some("probe") => emit(&probe(cfg)?),
-        Some("later") => emit(&later(cfg)?),
+        Some("later") => {
+            later(cfg)?;
+            emit(&Empty {})
+        }
         Some("snooze") => {
             snooze()?;
             emit(&Empty {})
@@ -120,7 +114,6 @@ fn snapshot(cfg: &Config) -> Snapshot {
         battery_gate: cfg.battery_gate,
         restart_pending: check::restart_pending(),
         game_running: check::game_running(),
-        deferrals: state.deferrals,
         max_deferrals: cfg.max_deferrals,
         next_due: state.next_due,
     }
@@ -132,26 +125,17 @@ fn probe(cfg: &Config) -> Result<Offer> {
     let (_, offer) = check::offer(cfg);
     if offer.kind == OfferKind::Current {
         let mut state = State::load();
-        state.reset_deferrals();
         state.roll_due(&cfg.check_due)?;
         state.save()?;
     }
     Ok(offer)
 }
 
-/// Later on a scheduled prompt: one more deferral, next prompt next week.
-fn later(cfg: &Config) -> Result<LaterReply> {
+/// Later on a scheduled prompt: the next prompt waits for next week's round.
+fn later(cfg: &Config) -> Result<()> {
     let mut state = State::load();
-    let policy = later_policy(state.deferrals, cfg.max_deferrals);
-    if policy.show {
-        state.deferrals += 1;
-        state.roll_due(&cfg.check_due)?;
-        state.save()?;
-    }
-    Ok(LaterReply {
-        accepted: policy.show,
-        warn: policy.warn,
-    })
+    state.roll_due(&cfg.check_due)?;
+    state.save()
 }
 
 fn snooze() -> Result<()> {
@@ -177,7 +161,7 @@ fn heartbeat() -> Result<HeartbeatReply> {
 }
 
 /// Stream prompts from the check and progress from the worker, one JSON line
-/// each, until killed. A finished round resets the deferral count.
+/// each, until killed.
 fn watch(cfg: &Config) -> Result<()> {
     let mut last_status: Option<Status> = None;
     let mut active = unit_active(&cfg.unit);
@@ -199,10 +183,10 @@ fn watch(cfg: &Config) -> Result<()> {
         }
         let status = Status::read();
         if status != last_status {
-            if round_settled(last_status.as_ref(), status.as_ref()) {
-                let mut state = State::load();
-                state.reset_deferrals();
-                state.save()?;
+            // A new run's first status would otherwise go out with the unit still marked idle.
+            if status.as_ref().map(|s| s.started_at) != last_status.as_ref().map(|s| s.started_at) {
+                active = unit_active(&cfg.unit);
+                unit_polled = Instant::now();
             }
             emit(&Event::Status {
                 status: status.as_ref(),
@@ -212,14 +196,6 @@ fn watch(cfg: &Config) -> Result<()> {
         }
         thread::sleep(WATCH_INTERVAL);
     }
-}
-
-/// The worker just reached Done or UpToDate: this round is over.
-fn round_settled(before: Option<&Status>, after: Option<&Status>) -> bool {
-    let settled =
-        |s: Option<&Status>| matches!(s.map(|s| s.phase), Some(Phase::Done | Phase::UpToDate));
-    settled(after)
-        && (!settled(before) || before.map(|s| s.started_at) != after.map(|s| s.started_at))
 }
 
 /// Record the commit the user saw, then start the worker.
@@ -234,25 +210,12 @@ fn start(cfg: &Config, rev: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::status::Phase;
 
     fn status(phase: Phase, started_at: u64) -> Status {
         let mut s = Status::new(phase);
         s.started_at = started_at;
         s
-    }
-
-    #[test]
-    fn a_round_settles_once_per_run() {
-        let downloading = status(Phase::Downloading, 10);
-        let done = status(Phase::Done, 10);
-        let done_later = status(Phase::Done, 20);
-        assert!(round_settled(Some(&downloading), Some(&done)));
-        assert!(round_settled(None, Some(&done)));
-        assert!(!round_settled(Some(&done), Some(&done)));
-        assert!(round_settled(Some(&done), Some(&done_later)));
-        assert!(!round_settled(Some(&done), None));
-        assert!(!round_settled(None, Some(&status(Phase::Failed, 10))));
-        assert!(round_settled(None, Some(&status(Phase::UpToDate, 10))));
     }
 
     #[test]

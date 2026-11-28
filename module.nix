@@ -109,7 +109,7 @@ in
     maxDeferrals = lib.mkOption {
       type = lib.types.ints.unsigned;
       default = 2;
-      description = "Deferrals allowed before a scheduled update installs on its own.";
+      description = "Weekly rounds a machine may stay behind the cache before a scheduled update installs on its own.";
     };
 
     batteryGate = lib.mkOption {

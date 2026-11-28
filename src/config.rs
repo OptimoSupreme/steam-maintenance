@@ -12,7 +12,7 @@ pub struct Config {
     pub cache_workflow: String,
     /// When the weekly check becomes due, `Day HH:MM` local time, e.g. `Sun 12:00`.
     pub check_due: String,
-    /// Deferrals allowed before a round installs on its own.
+    /// Weekly rounds an update may be put off before it installs on its own.
     pub max_deferrals: u32,
     /// Below this battery percentage, Update is disabled unless charging. 0 disables the gate.
     pub battery_gate: u8,

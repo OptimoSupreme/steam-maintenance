@@ -3,6 +3,7 @@
 
 import { addEventListener, definePlugin, removeEventListener, toaster } from '@decky/api';
 import { errorText, getState, later, start, type Prompt, type PromptEvent, type StatusEvent } from './api';
+import { pauseDownloads, resumeDownloads, watchDownloads } from './downloads';
 import { DFL, React } from './globals';
 import { applySnapshot, liveStatus, store } from './store';
 import { Updater } from './Updater';
@@ -32,8 +33,8 @@ function PromptModal({ prompt, closeModal }: { prompt: Prompt; closeModal?: () =
   const onLater = async () => {
     if (prompt.show_later) {
       try {
-        const reply = await later();
-        if (reply.accepted && reply.warn) {
+        await later();
+        if (prompt.warn_on_later) {
           DFL.showModal(
             <DFL.ConfirmModal
               strTitle="Last deferral"
@@ -79,6 +80,7 @@ function onStatus(ev: StatusEvent) {
     unitActive: ev.unit_active,
     liveStart: ev.unit_active && ev.status ? ev.status.started_at : prev.liveStart,
   });
+  if (!ev.unit_active) resumeDownloads();
   toastIfUnseen(ev);
 }
 
@@ -88,7 +90,8 @@ async function onPrompt(ev: PromptEvent) {
   if (prompt.forced && prompt.offer.kind === 'update') {
     try {
       await start(prompt.offer.available);
-      toast('Installing the system update', 'It was put off twice. Restart from the Quick Access Menu when it finishes.', openPanel);
+      pauseDownloads();
+      toast('Installing the system update', 'This machine fell too far behind to wait. Restart from the Quick Access Menu when it finishes.', openPanel);
     } catch (err) {
       toast(TITLE, `Couldn't start the update: ${errorText(err)}`, openPanel);
     }
@@ -100,6 +103,7 @@ async function onPrompt(ev: PromptEvent) {
 export default definePlugin(() => {
   const statusListener = addEventListener<[StatusEvent]>('status', onStatus);
   const promptListener = addEventListener<[PromptEvent]>('prompt', onPrompt);
+  const unwatchDownloads = watchDownloads();
   getState().then(applySnapshot).catch((err) => console.error('[System Update] state:', err));
 
   return {
@@ -108,6 +112,7 @@ export default definePlugin(() => {
     content: <Updater mode="panel" />,
     icon: <Icon />,
     onDismount() {
+      unwatchDownloads();
       removeEventListener('status', statusListener);
       removeEventListener('prompt', promptListener);
     },

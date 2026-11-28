@@ -2,6 +2,7 @@
 // the panel, the prompt modal and the toasts.
 
 import type { Offer, Snapshot, Status } from './api';
+import { resumeDownloads } from './downloads';
 import { React } from './globals';
 
 export interface State {
@@ -78,4 +79,5 @@ export function applySnapshot(snap: Snapshot) {
     unitActive: snap.unit_active,
     liveStart: snap.unit_active && snap.status ? snap.status.started_at : prev.liveStart,
   });
+  if (!snap.unit_active) resumeDownloads();
 }

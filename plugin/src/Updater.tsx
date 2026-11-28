@@ -17,6 +17,7 @@ import {
   type Phase,
   type Status,
 } from './api';
+import { pauseDownloads } from './downloads';
 import { DFL, React } from './globals';
 import { applySnapshot, liveStatus, store, useStore } from './store';
 
@@ -53,7 +54,8 @@ interface Section {
   spinner?: boolean;
 }
 
-const PHASE_TITLE: Record<Phase, string> = {
+/** The one word shown under the bar; nothing finer reaches the user. */
+const PHASE_STEP: Record<Phase, string> = {
   evaluating: 'Preparing',
   downloading: 'Downloading',
   building: 'Building',
@@ -65,6 +67,9 @@ const PHASE_TITLE: Record<Phase, string> = {
 };
 
 const IN_PROGRESS: Phase[] = ['evaluating', 'downloading', 'building', 'installing', 'cleaning'];
+
+/** Phases whose percentage means something; the rest just show activity. */
+const MEASURED: Phase[] = ['downloading', 'building'];
 
 /** Phases during which the worker may want the heartbeat. */
 const heartbeatWanted = (phase: Phase) => IN_PROGRESS.includes(phase) || phase === 'done';
@@ -150,6 +155,7 @@ export function Updater(props: UpdaterProps) {
     setStarting(true);
     try {
       await start(offer.available);
+      pauseDownloads();
     } catch (err) {
       setStarting(false);
       setError(`Couldn't start the update: ${errorText(err)}`);
@@ -250,20 +256,16 @@ export function describe(f: Facts): Section {
   if (f.live) {
     const s = f.live;
     if (IN_PROGRESS.includes(s.phase)) {
-      const lines: React.ReactNode[] = [];
-      if (s.copies.expected > 0 || s.builds.expected > 0) {
-        lines.push(<Line key="counts" text={counts(s)} muted />);
-      }
       return {
-        title: PHASE_TITLE[s.phase],
-        lines,
-        progress: { percent: s.percent, detail: s.detail },
+        title: 'Updating',
+        lines: [],
+        progress: { percent: MEASURED.includes(s.phase) ? s.percent : null, detail: PHASE_STEP[s.phase] },
         buttons: cancellableNow(s) ? [{ id: 'cancel', label: 'Cancel', onClick: f.onCancel }] : [],
       };
     }
     if (s.phase === 'done') {
       if (f.unitActive && !f.heartbeatRefused) {
-        return { title: 'Restarting', lines: [], progress: { percent: null, detail: 'Finishing the update' }, buttons: [] };
+        return { title: 'Updating', lines: [], progress: { percent: null, detail: PHASE_STEP.done }, buttons: [] };
       }
       const why = f.heartbeatRefused ? `Restart when ${f.heartbeatRefused.replace(/^a /, 'the ')} is done.` : 'Restart to finish it.';
       return {
@@ -284,7 +286,7 @@ export function describe(f: Facts): Section {
   }
 
   if (f.starting) {
-    return { title: 'Starting', lines: [], progress: { percent: null, detail: 'Starting the update' }, buttons: [] };
+    return { title: 'Updating', lines: [], progress: { percent: null, detail: 'Starting' }, buttons: [] };
   }
 
   if (f.probing || !f.offer) {
@@ -344,13 +346,6 @@ function checkedText(ageMs: number): string {
   return `Checked ${hours} hour${hours === 1 ? '' : 's'} ago`;
 }
 
-function counts(s: Status): string {
-  const parts: string[] = [];
-  if (s.copies.expected > 0) parts.push(`${s.copies.done} of ${s.copies.expected} downloads`);
-  if (s.builds.expected > 0) parts.push(`${s.builds.done} of ${s.builds.expected} builds`);
-  return parts.join(' · ');
-}
-
 function Line({ text, muted }: { text: string; muted?: boolean }) {
   return <div style={{ fontSize: '13px', opacity: muted ? 0.7 : 1, padding: '2px 0', wordBreak: 'break-word' }}>{text}</div>;
 }
@@ -363,10 +358,13 @@ function Log({ lines }: { lines: string[] }) {
   );
 }
 
-function Progress({ percent, detail }: { percent: number | null; detail: string }) {
+/** Steam lays the bar out 270px wide beside an empty label, which is wider than the panel. */
+const PANEL_FIT: object = { childrenLayout: 'below', childrenContainerWidth: 'max' };
+
+function Progress({ percent, detail, panel }: { percent: number | null; detail: string; panel?: boolean }) {
   return (
     <DFL.ProgressBarWithInfo
-      layout="below"
+      {...(panel ? PANEL_FIT : {})}
       bottomSeparator="none"
       nProgress={percent ?? 0}
       indeterminate={percent === null}
@@ -388,7 +386,7 @@ function PanelLayout({ section }: { section: Section }) {
         )}
         {section.progress && (
           <DFL.PanelSectionRow>
-            <Progress {...section.progress} />
+            <Progress {...section.progress} panel />
           </DFL.PanelSectionRow>
         )}
         {section.buttons.map((b) => (
