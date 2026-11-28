@@ -363,10 +363,13 @@ function Log({ lines }: { lines: string[] }) {
   );
 }
 
-function Progress({ percent, detail }: { percent: number | null; detail: string }) {
+/** Steam lays the bar out 270px wide beside an empty label, which is wider than the panel. */
+const PANEL_FIT: object = { childrenLayout: 'below', childrenContainerWidth: 'max' };
+
+function Progress({ percent, detail, panel }: { percent: number | null; detail: string; panel?: boolean }) {
   return (
     <DFL.ProgressBarWithInfo
-      layout="below"
+      {...(panel ? PANEL_FIT : {})}
       bottomSeparator="none"
       nProgress={percent ?? 0}
       indeterminate={percent === null}
@@ -388,7 +391,7 @@ function PanelLayout({ section }: { section: Section }) {
         )}
         {section.progress && (
           <DFL.PanelSectionRow>
-            <Progress {...section.progress} />
+            <Progress {...section.progress} panel />
           </DFL.PanelSectionRow>
         )}
         {section.buttons.map((b) => (
