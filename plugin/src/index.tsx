@@ -32,8 +32,8 @@ function PromptModal({ prompt, closeModal }: { prompt: Prompt; closeModal?: () =
   const onLater = async () => {
     if (prompt.show_later) {
       try {
-        const reply = await later();
-        if (reply.accepted && reply.warn) {
+        await later();
+        if (prompt.warn_on_later) {
           DFL.showModal(
             <DFL.ConfirmModal
               strTitle="Last deferral"
@@ -88,7 +88,7 @@ async function onPrompt(ev: PromptEvent) {
   if (prompt.forced && prompt.offer.kind === 'update') {
     try {
       await start(prompt.offer.available);
-      toast('Installing the system update', 'It was put off twice. Restart from the Quick Access Menu when it finishes.', openPanel);
+      toast('Installing the system update', 'This machine fell too far behind to wait. Restart from the Quick Access Menu when it finishes.', openPanel);
     } catch (err) {
       toast(TITLE, `Couldn't start the update: ${errorText(err)}`, openPanel);
     }

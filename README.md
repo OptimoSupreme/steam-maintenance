@@ -11,12 +11,14 @@ User-driven NixOS upgrades for Steam machines running Jovian gaming mode.
   started from it runs in the background.
 - Once a week (`checkDue`, default Sunday noon) a user timer checks for an
   update while Steam sits idle on its home screen and, if there is one, shows
-  a prompt through the plugin with Update and Later. A scheduled prompt can be
-  deferred `maxDeferrals` times (default 2); the deferral that reaches the
-  limit warns that the next round installs on its own, and that round starts
-  the update without asking (a toast says so). Nothing is ever prompted or
-  started while a game is running. A pending restart is prompted the same way
-  but never forced.
+  a prompt through the plugin with Update and Later. Later is offered for
+  `maxDeferrals` weekly rounds (default 2), counted from when the oldest build
+  the machine has not installed landed in the cache, so weeks spent switched
+  off count the same as weeks spent pressing Later. The last round that
+  offers Later warns that the next one installs on its own, and from then on
+  the update starts without asking (a toast says so). Nothing is ever
+  prompted or started while a game is running. A pending restart is prompted
+  the same way but never forced.
 - Update runs `nixos-rebuild boot` as root with live progress: evaluating,
   downloading with a percentage, building, installing. The build can be
   cancelled until the bootloader step; cancelling snoozes the prompt for a
@@ -101,7 +103,7 @@ over SSH can run `steam-maintenance check --force` to trigger the prompt now.
 | `/run/steam-maintenance/request.json`                 | plugin (root)  | the commit the user saw and asked for             |
 | `$XDG_RUNTIME_DIR/steam-maintenance/heartbeat`        | plugin (user)  | touched every 2 s while the view is on screen     |
 | `$XDG_RUNTIME_DIR/steam-maintenance/prompt.json`      | check          | the prompt waiting for the plugin to pick it up   |
-| `~/.local/state/steam-maintenance/state.json`         | check, plugin  | next due time, deferrals, snooze                  |
+| `~/.local/state/steam-maintenance/state.json`         | check, plugin  | next due time, last prompt, snooze                |
 | `journalctl -u steam-maintenance-upgrade`             | worker         | nixos-rebuild output                              |
 | `journalctl --user -u steam-maintenance-check`        | check          | why the check did or did not prompt               |
 | `/var/lib/decky-loader/logs/steam-maintenance/`       | plugin backend | what the backend ran and what failed              |

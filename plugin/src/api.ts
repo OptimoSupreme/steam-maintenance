@@ -44,7 +44,6 @@ export interface Snapshot {
   battery_gate: number;
   restart_pending: boolean;
   game_running: boolean;
-  deferrals: number;
   max_deferrals: number;
   next_due: number;
 }
@@ -65,11 +64,6 @@ export interface Prompt {
   requested_at: number;
 }
 
-export interface LaterReply {
-  accepted: boolean;
-  warn: boolean;
-}
-
 export interface HeartbeatReply {
   accepted: boolean;
   reason: string | null;
@@ -88,7 +82,7 @@ export interface StatusEvent {
 
 export const getState = callable<[], Snapshot>('state');
 export const probe = callable<[], Offer>('probe');
-export const later = callable<[], LaterReply>('later');
+export const later = callable<[], {}>('later');
 export const snooze = callable<[], {}>('snooze');
 export const heartbeat = callable<[], HeartbeatReply>('heartbeat');
 export const start = callable<[rev: string | null], {}>('start');

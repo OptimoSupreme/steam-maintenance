@@ -6,10 +6,11 @@
 
 use crate::battery;
 use crate::config::Config;
-use crate::state::{later_policy, State};
+use crate::state::{later_policy, rounds_since, State};
 use crate::status;
 use crate::util::{atomic_write, now, run_opt};
 use anyhow::Result;
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -142,7 +143,7 @@ pub fn probe_update(cfg: &Config) -> UpdateInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prompt {
     pub offer: Offer,
-    /// Deferrals are used up: install without asking.
+    /// The machine is too far behind to put it off again: install without asking.
     pub forced: bool,
     /// Whether Later is offered and whether pressing it warns.
     pub show_later: bool,
@@ -183,7 +184,6 @@ pub fn run(cfg: &Config, force: bool) -> Result<()> {
     let (info, offer) = offer(cfg);
     if !info.update_available() && !info.restart_pending {
         if info.confirmed_current() {
-            state.reset_deferrals();
             state.roll_due(&cfg.check_due)?;
             state.save()?;
             println!("up to date; next check after {}", state.next_due);
@@ -198,29 +198,51 @@ pub fn run(cfg: &Config, force: bool) -> Result<()> {
         return Ok(());
     }
 
-    let prompt = build_prompt(cfg, &state, offer, battery::read());
+    let rounds = if info.update_available() {
+        rounds_behind(cfg, &info, t)?
+    } else {
+        0
+    };
+    let prompt = build_prompt(cfg, rounds, offer, battery::read());
     write_prompt(&prompt)?;
     state.last_prompt = t;
     state.snooze_until = now() + SNOOZE_SECS;
     state.save()?;
     println!(
-        "handed a prompt to the plugin ({:?}{})",
+        "handed a prompt to the plugin ({:?}, {rounds} rounds behind{})",
         prompt.offer.kind,
         if prompt.forced { ", forced" } else { "" }
     );
     Ok(())
 }
 
-/// Apply the deferral policy. A round past its deferrals installs on its own,
-/// unless the battery is too low for that, in which case it asks once more
-/// without offering Later. A pending restart is never forced.
+/// Weekly rounds that have passed since the oldest build this machine lacks came
+/// out, so time spent switched off counts like time spent pressing Later. Zero
+/// when that build cannot be dated.
+fn rounds_behind(cfg: &Config, info: &UpdateInfo, now: u64) -> Result<u32> {
+    let since = info
+        .local_rev
+        .as_deref()
+        .and_then(|local| behind_since(cfg, local));
+    match since {
+        Some(since) => rounds_since(since, now, &cfg.check_due, cfg.max_deferrals + 1),
+        None => {
+            println!("could not date the builds this machine is behind; offering Later");
+            Ok(0)
+        }
+    }
+}
+
+/// Apply the deferral policy. A machine more than `max_deferrals` rounds behind
+/// installs on its own, unless the battery is too low for that, in which case
+/// it asks once more without offering Later. A pending restart is never forced.
 fn build_prompt(
     cfg: &Config,
-    state: &State,
+    rounds_behind: u32,
     offer: Offer,
     battery: Option<battery::Battery>,
 ) -> Prompt {
-    let policy = later_policy(state.deferrals, cfg.max_deferrals);
+    let policy = later_policy(rounds_behind, cfg.max_deferrals);
     let forced = !policy.show
         && offer.kind == OfferKind::Update
         && !battery::blocks(battery, cfg.battery_gate);
@@ -375,6 +397,19 @@ fn cache_ready(cfg: &Config, rev: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// When the oldest cached build newer than `local` finished, None if GitHub
+/// cannot say. Looks at the newest 100 builds, so a machine further behind than
+/// that is dated from the oldest of those.
+fn behind_since(cfg: &Config, local: &str) -> Option<u64> {
+    let commit = github_get(&format!("repos/{}/commits/{local}", cfg.repo))?;
+    let committed = commit_date(&commit)?;
+    let runs = github_get(&format!(
+        "repos/{}/actions/workflows/{}/runs?branch={}&status=success&created=%3E{committed}&per_page=100",
+        cfg.repo, cfg.cache_workflow, cfg.branch
+    ))?;
+    oldest_other_build(&runs, local)
+}
+
 /// The system profile points past the booted generation.
 pub fn restart_pending() -> bool {
     match (
@@ -435,10 +470,65 @@ fn runs_succeeded(json: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The committer date of a commit response, as GitHub wrote it.
+fn commit_date(json: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    let date = value
+        .get("commit")?
+        .get("committer")?
+        .get("date")?
+        .as_str()?;
+    DateTime::parse_from_rfc3339(date).ok()?;
+    Some(date.replace('+', "%2B"))
+}
+
+/// The earliest `updated_at` among the workflow runs for a commit other than `local`.
+fn oldest_other_build(json: &str, local: &str) -> Option<u64> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    value
+        .get("workflow_runs")?
+        .as_array()?
+        .iter()
+        .filter(|run| run.get("head_sha").and_then(Value::as_str) != Some(local))
+        .filter_map(|run| {
+            let finished = run.get("updated_at")?.as_str()?;
+            let finished = DateTime::parse_from_rfc3339(finished).ok()?;
+            u64::try_from(finished.timestamp()).ok()
+        })
+        .min()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::battery::Battery;
+
+    #[test]
+    fn commit_date_is_the_committer_date() {
+        let json = r#"{"sha":"a","commit":{"author":{"date":"2026-11-10T08:00:00Z"},"committer":{"date":"2026-11-16T19:25:49Z"}}}"#;
+        assert_eq!(commit_date(json).as_deref(), Some("2026-11-16T19:25:49Z"));
+        assert_eq!(commit_date(r#"{"message":"Not Found"}"#), None);
+        assert_eq!(
+            commit_date(r#"{"commit":{"committer":{"date":"soon"}}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn oldest_build_skips_the_installed_commit() {
+        let json = r#"{"total_count":3,"workflow_runs":[
+            {"head_sha":"c","updated_at":"2026-11-23T03:52:35Z"},
+            {"head_sha":"b","updated_at":"2026-11-20T04:55:53Z"},
+            {"head_sha":"a","updated_at":"2026-11-16T19:33:49Z"}]}"#;
+        let b = DateTime::parse_from_rfc3339("2026-11-20T04:55:53Z").unwrap();
+        assert_eq!(oldest_other_build(json, "a"), Some(b.timestamp() as u64));
+        let only_local = r#"{"total_count":1,"workflow_runs":[{"head_sha":"a","updated_at":"2026-11-16T19:33:49Z"}]}"#;
+        assert_eq!(oldest_other_build(only_local, "a"), None);
+        assert_eq!(
+            oldest_other_build(r#"{"message":"rate limited"}"#, "a"),
+            None
+        );
+    }
 
     #[test]
     fn configuration_revision_is_read_and_optional() {
@@ -544,40 +634,27 @@ mod tests {
 
     #[test]
     fn prompt_offers_later_until_the_limit() {
-        let state = State::default();
-        let p = build_prompt(&cfg(), &state, offer_of(OfferKind::Update), None);
+        let p = build_prompt(&cfg(), 1, offer_of(OfferKind::Update), None);
         assert!(p.show_later && !p.warn_on_later && !p.forced);
-        let state = State {
-            deferrals: 1,
-            ..State::default()
-        };
-        let p = build_prompt(&cfg(), &state, offer_of(OfferKind::Update), None);
+        let p = build_prompt(&cfg(), 2, offer_of(OfferKind::Update), None);
         assert!(p.show_later && p.warn_on_later && !p.forced);
     }
 
     #[test]
-    fn exhausted_deferrals_force_an_install_unless_the_battery_is_low() {
-        let state = State {
-            deferrals: 2,
-            ..State::default()
-        };
-        let p = build_prompt(&cfg(), &state, offer_of(OfferKind::Update), None);
+    fn a_machine_too_far_behind_installs_unless_the_battery_is_low() {
+        let p = build_prompt(&cfg(), 3, offer_of(OfferKind::Update), None);
         assert!(p.forced && !p.show_later);
         let low = Some(Battery {
             percent: 10,
             charging: false,
         });
-        let p = build_prompt(&cfg(), &state, offer_of(OfferKind::Update), low);
+        let p = build_prompt(&cfg(), 3, offer_of(OfferKind::Update), low);
         assert!(!p.forced && !p.show_later);
     }
 
     #[test]
     fn a_pending_restart_is_never_forced() {
-        let state = State {
-            deferrals: 5,
-            ..State::default()
-        };
-        let p = build_prompt(&cfg(), &state, offer_of(OfferKind::Restart), None);
+        let p = build_prompt(&cfg(), 5, offer_of(OfferKind::Restart), None);
         assert!(!p.forced && !p.show_later);
     }
 

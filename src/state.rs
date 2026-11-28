@@ -1,5 +1,5 @@
-//! Per-user scheduling state: when the next weekly check is due and how often it
-//! was deferred. Lives in `$XDG_STATE_HOME/steam-maintenance/`.
+//! Per-user scheduling state: when the next weekly check is due and how long it
+//! stays quiet. Lives in `$XDG_STATE_HOME/steam-maintenance/`.
 
 use crate::util::{atomic_write, home_dir, now};
 use anyhow::{anyhow, Context, Result};
@@ -16,8 +16,6 @@ const STATE_FILE: &str = "state.json";
 pub struct State {
     /// Unix time after which the weekly check may prompt. 0 = due now.
     pub next_due: u64,
-    /// Consecutive "Later" presses on scheduled prompts; reset by any upgrade.
-    pub deferrals: u32,
     /// Unix time the check last handed a prompt to the plugin.
     pub last_prompt: u64,
     /// Unix time before which the check stays quiet regardless of `next_due`.
@@ -49,10 +47,6 @@ impl State {
         self.next_due = next_due_after(now(), spec)?;
         Ok(())
     }
-
-    pub fn reset_deferrals(&mut self) {
-        self.deferrals = 0;
-    }
 }
 
 /// Whether a scheduled prompt still offers Later, and whether pressing it warns.
@@ -62,14 +56,29 @@ pub struct LaterPolicy {
     pub warn: bool,
 }
 
-/// Later is hidden once the limit is reached, and the press that reaches the
-/// limit warns that the next round installs on its own.
-pub fn later_policy(deferrals: u32, max: u32) -> LaterPolicy {
-    let show = deferrals < max;
+/// Later is offered while the machine is at most `max` weekly rounds behind, and
+/// the last such round warns that the next one installs on its own. A prompt
+/// before the first round has passed counts as the first.
+pub fn later_policy(rounds_behind: u32, max: u32) -> LaterPolicy {
+    let round = rounds_behind.max(1);
     LaterPolicy {
-        show,
-        warn: show && deferrals + 1 >= max,
+        show: round <= max,
+        warn: round == max,
     }
+}
+
+/// Weekly due slots in `(since, now]`, counted no further than `cap`.
+pub fn rounds_since(since: u64, now: u64, spec: &str, cap: u32) -> Result<u32> {
+    let mut rounds = 0;
+    let mut slot = since;
+    while rounds < cap {
+        slot = next_due_after(slot, spec)?;
+        if slot > now {
+            break;
+        }
+        rounds += 1;
+    }
+    Ok(rounds)
 }
 
 /// Parse `Day HH:MM` (local time) and return the first such instant strictly after `after`.
@@ -138,38 +147,44 @@ mod tests {
     fn state_defaults_are_due_now() {
         let s: State = serde_json::from_str("{}").unwrap();
         assert_eq!(s.next_due, 0);
-        assert_eq!(s.deferrals, 0);
+        // A field from an older version is ignored.
+        let old: State = serde_json::from_str(r#"{"next_due":5,"deferrals":2}"#).unwrap();
+        assert_eq!(old.next_due, 5);
     }
 
     #[test]
-    fn later_is_offered_until_the_limit_and_warns_on_the_last_press() {
+    fn later_is_offered_until_the_limit_and_warns_on_the_last_round() {
+        let policy = |rounds, max| {
+            let p = later_policy(rounds, max);
+            (p.show, p.warn)
+        };
+        assert_eq!(policy(0, 2), (true, false));
+        assert_eq!(policy(1, 2), (true, false));
+        assert_eq!(policy(2, 2), (true, true));
+        assert_eq!(policy(3, 2), (false, false));
+        assert_eq!(policy(0, 1), (true, true));
+        assert_eq!(policy(0, 0), (false, false));
+    }
+
+    #[test]
+    fn rounds_count_the_due_slots_since_the_machine_fell_behind() {
+        let at = |d, h| {
+            Local
+                .with_ymd_and_hms(2026, 11, d, h, 0, 0)
+                .unwrap()
+                .timestamp() as u64
+        };
+        // 2026-11-04 is a Wednesday; the Sundays after it are the 8th, 15th and 22nd.
+        let since = at(4, 9);
+        assert_eq!(rounds_since(since, at(7, 9), "Sun 12:00", 3).unwrap(), 0);
+        assert_eq!(rounds_since(since, at(8, 12), "Sun 12:00", 3).unwrap(), 1);
+        assert_eq!(rounds_since(since, at(15, 13), "Sun 12:00", 3).unwrap(), 2);
+        assert_eq!(rounds_since(since, at(22, 13), "Sun 12:00", 3).unwrap(), 3);
         assert_eq!(
-            later_policy(0, 2),
-            LaterPolicy {
-                show: true,
-                warn: false
-            }
+            rounds_since(0, at(22, 13), "Sun 12:00", 3).unwrap(),
+            3,
+            "capped"
         );
-        assert_eq!(
-            later_policy(1, 2),
-            LaterPolicy {
-                show: true,
-                warn: true
-            }
-        );
-        assert_eq!(
-            later_policy(2, 2),
-            LaterPolicy {
-                show: false,
-                warn: false
-            }
-        );
-        assert_eq!(
-            later_policy(0, 0),
-            LaterPolicy {
-                show: false,
-                warn: false
-            }
-        );
+        assert!(rounds_since(since, at(8, 12), "Someday", 3).is_err());
     }
 }
